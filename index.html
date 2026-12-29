@@ -181,8 +181,14 @@ function kickStopped(){
   if(S.kickOff||!S.setup)return;S.kickOff=true;
   S.bills.filter(b=>b.id==='kick'||/kickbox/i.test(b.name)).forEach(b=>b.active=false);
 }
+/* Match bills to the bank's upcoming payments, 29 Dec 2026 (runs once) */
+function matchBank(){
+  if(S.bankMatch||!S.setup)return;S.bankMatch=true;
+  S.bills.forEach(b=>{if(b.id==='uber'&&b.amount===599)b.amount=499;if(['uber','pt','kick'].includes(b.id)&&b.pot==='monzo')b.pot='lloyds'});
+  if(!S.bills.some(b=>/spotify/i.test(b.name)))S.bills.push({id:'spotify',name:'Spotify',amount:1299,day:12,pot:'lloyds',member:true,active:true});
+}
 function runBills(){
-  janRentPaid();kickStopped();
+  janRentPaid();kickStopped();matchBank();
   const today=ds(),end=pd(today);let d=pd(S.billsThrough||today);const paid=[];
   for(let i=0;i<400;i++){
     d.setDate(d.getDate()+1);if(d>end)break;
@@ -461,7 +467,7 @@ function vMore(){
     <button class="btn ghost" data-act="export">Save backup file</button><button class="btn ghost" data-act="import">Restore from backup</button>
     <input type="file" id="imp" accept="application/json,.json" style="display:none"></div>
   <div class="card"><h3>All entries</h3><button class="btn ghost" data-act="tab" data-v="history">View history (${S.entries.length})</button></div>
-  <p class="muted" style="text-align:center;margin:18px 0">Bank of Maxi · v1.12</p>`;
+  <p class="muted" style="text-align:center;margin:18px 0">Bank of Maxi · v1.13</p>`;
 }
 function vHistory(){
   const g={};sorted().forEach(e=>{const k=e.date.slice(0,7);(g[k]=g[k]||[]).push(e)});
