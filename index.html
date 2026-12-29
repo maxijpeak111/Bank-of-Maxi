@@ -144,12 +144,14 @@ function defaults(){return{
   aiden:{owed:0},
   goal:500000,
   weekBudget:0,budgetAuto:false,goalWeekly:0,goalDate:'',
-  thr:{green:20,amber:35}
+  thr:{green:20,amber:35},
+  start:null
 }}
 function load(){for(const k of [KEY,KEY+'-safety']){try{const r=localStorage.getItem(k);if(r){const d=JSON.parse(r);if(d&&d.balances&&d.entries)return Object.assign(defaults(),d)}}catch(e){}}return defaults()}
 let applying=false,lastBody='';
 const bodyOf=st=>{const c=Object.assign({},st);delete c._at;delete c._rev;return JSON.stringify(c)};
 function save(){
+  if(S.start&&ds()>=S.start.date){const neg=Object.values(S.balances).some(v=>v<0);if(neg||S.start.neg)S.start.od=ds();S.start.neg=neg}
   const b=bodyOf(S);
   if(b!==lastBody){lastBody=b;if(!applying){S._at=Date.now();S._rev=uid();if(typeof cloudOn==='function'&&cloudOn()){CL.status='pending';paintCloud();schedule()}}}
   try{const j=JSON.stringify(S);localStorage.setItem(KEY,j);if(S.setup)localStorage.setItem(KEY+'-safety',j)}catch(e){toastMsg('⚠️ Couldn\'t save','Phone storage may be full')}
@@ -168,13 +170,21 @@ function apply(e,sign){
 }
 
 /* ---------- bills auto-log ---------- */
+/* January 2027 rent was paid early, in December: don't take it off again on the 1st (runs once) */
+function janRentPaid(){
+  if(S.janRent||!S.setup)return;S.janRent=true;
+  if((S.billsThrough||ds())>='2027-01-01')return;
+  const b=S.bills.find(b=>b.active&&isRent(b));if(b&&b.day===1)b.skip='2027-01-01';
+}
 function runBills(){
+  janRentPaid();
   const today=ds(),end=pd(today);let d=pd(S.billsThrough||today);const paid=[];
   for(let i=0;i<400;i++){
     d.setDate(d.getDate()+1);if(d>end)break;
     const dim=new Date(d.getFullYear(),d.getMonth()+1,0).getDate(),day=ds(d);
     S.bills.filter(b=>b.active).forEach(b=>{
       if(d.getDate()===Math.min(b.day,dim)){
+        if(b.skip===day){delete b.skip;return}
         const e={id:uid(),date:day,type:'spend',amount:b.amount,pot:b.pot,cat:'bills',note:b.name,auto:true,billId:b.id};
         S.entries.push(e);apply(e,1);paid.push(b.name);
       }
@@ -272,6 +282,15 @@ function entryRow(e){
 }
 const sorted=()=>S.entries.slice().sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:(b.id>a.id?1:-1));
 
+function vStart(){
+  const s=S.start,box=(l,r,sub)=>`<div class="card" data-act="start" style="padding:11px 14px"><div style="display:flex;justify-content:space-between;font-size:14px"><span>${l}</span><b>${r}</b></div><div class="muted">${sub}</div></div>`;
+  if(!s)return box('📍 2027 starting point','Set ›','Log what you start the year with, then see how far you\'ve come');
+  const today=ds();
+  if(today<s.date)return box('📍 Starting point',fmt0(s.amount),`Counts from ${nice(s.date)} · tap to change`);
+  const d=total()-s.amount,days=Math.round((pd(today)-pd(s.od||s.date))/864e5)+(s.od?0:1);
+  return box('📍 Since '+nice(s.date),`<span class="${d<0?'neg':'pos'}">${d<0?'−':'+'}${fmt0(Math.abs(d))}</span>`,
+    `Started with ${fmt0(s.amount)} · ${s.neg?'⚠️ overdrawn now':`${days} day${days===1?'':'s'} out of the overdraft`}`);
+}
 function vHome(){
   const L=leftInfo(),goalPct=S.goal>0?Math.min(100,Math.max(0,S.balances.savings/S.goal*100)):0;
   const over=L.left<0,col=over?'var(--fifty)':L.bud>0&&L.wDay>L.bud*.8?'var(--amber)':'var(--five)';
@@ -284,10 +303,11 @@ function vHome(){
     ${L.bud>0?`<div class="bar" style="background:rgba(255,255,255,.3);margin-top:10px"><span style="width:${Math.min(100,L.wDay/L.bud*100)}%;background:#fff"></span></div><div style="font-size:12px;opacity:.9">${fmt0(L.wDay)} spent of ${fmt0(L.bud)} budget</div>`:`<div style="font-size:12px;opacity:.9;margin-top:6px">After ${fmt0(L.dueSoon)} bills to come · set a weekly budget in More</div>`}
   </div>`+
   `<div class="card" data-act="goal" style="padding:11px 14px"><div style="display:flex;justify-content:space-between;font-size:14px"><span>🎯 Savings goal</span><b>${fmt0(S.balances.savings)} / ${fmt0(S.goal)}</b></div><div class="bar"><span style="width:${goalPct}%;background:var(--sav)"></span></div>${g.weeks!=null&&g.left?`<div class="muted">${g.weeks} week${g.weeks===1?'':'s'} to go</div>`:!g.left?'<div class="muted">🎉 Goal reached!</div>':''}</div>`+
+  vStart()+
   vForm()+
   `<div class="card"><h3>Recent</h3><div class="list">${sorted().slice(0,6).map(entryRow).join('')||'<div class="muted">Nothing logged yet — add your first spend above.</div>'}</div>${S.entries.length>6?`<button class="btn ghost" data-act="tab" data-v="history">See all</button>`:''}</div>`;
 }
-function billsBetween(fromDs,toDs){let t=0;const d=pd(fromDs),end=pd(toDs);for(let i=0;i<70&&d<=end;i++){const dim=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();S.bills.filter(b=>b.active).forEach(b=>{if(d.getDate()===Math.min(b.day,dim))t+=b.amount});d.setDate(d.getDate()+1)}return t}
+function billsBetween(fromDs,toDs){let t=0;const d=pd(fromDs),end=pd(toDs);for(let i=0;i<70&&d<=end;i++){const dim=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();S.bills.filter(b=>b.active).forEach(b=>{if(d.getDate()===Math.min(b.day,dim)&&b.skip!==ds(d))t+=b.amount});d.setDate(d.getDate()+1)}return t}
 function leftInfo(){
   const now=new Date(),today=ds(now),tmr=new Date(now);tmr.setDate(tmr.getDate()+1);
   const nextFri=new Date(now);nextFri.setDate(nextFri.getDate()+(((5-now.getDay())+7)%7||7));
@@ -404,12 +424,13 @@ function vBreakdown(){
   <div class="card"><h3>Tags <small>where it went</small></h3><div class="list">${tags.map(o=>`<div class="it"><div class="ic">${cat(o.cat).emoji}</div><div class="mid"><div class="t">${esc(o.note)}</div><div class="s">${o.n} time${o.n>1?'s':''} · avg ${fmt(Math.round(o.total/o.n))}</div></div><div class="a neg">${fmt(o.total)}</div></div>`).join('')||'<div class="muted">Tag your spends (e.g. Tesco) and they\'ll tally up here.</div>'}</div>
    ${untagged?`<div class="muted" style="margin-top:6px">${fmt(untagged)} spent without a tag</div>`:''}</div>`;
 }
-function nextDue(b){const n=new Date();let y=n.getFullYear(),mo=n.getMonth();const dim=(y,m)=>new Date(y,m+1,0).getDate();let d=Math.min(b.day,dim(y,mo));if(d<=n.getDate()){mo++;if(mo>11){mo=0;y++}d=Math.min(b.day,dim(y,mo))}return ds(new Date(y,mo,d))}
+const nextDue=b=>{const n=dueAfter(b,new Date());return b.skip===n?dueAfter(b,pd(n)):n};
+function dueAfter(b,n){let y=n.getFullYear(),mo=n.getMonth();const dim=(y,m)=>new Date(y,m+1,0).getDate();let d=Math.min(b.day,dim(y,mo));if(d<=n.getDate()){mo++;if(mo>11){mo=0;y++}d=Math.min(b.day,dim(y,mo))}return ds(new Date(y,mo,d))}
 function vBills(){
   const act=S.bills.filter(b=>b.active),mem=act.filter(b=>b.member),oth=act.filter(b=>!b.member);
   const P=potsInfo();
   const row=b=>{const sv=P.saved[b.id]||0,pc=b.amount?Math.min(100,sv/b.amount*100):0,full=sv>=b.amount;
-    return`<div class="it" data-act="bill" data-id="${b.id}"><div class="ic">${b.member?'🎟️':isRent(b)?'🏠':'🧾'}</div><div class="mid"><div class="t">${esc(b.name)}${b.active?'':'<span class="pill">paused</span>'}</div><div class="s">${ord(b.day)} of the month · ${POTS[b.pot].name}${b.active?' · next '+nice(nextDue(b)):''}</div>
+    return`<div class="it" data-act="bill" data-id="${b.id}"><div class="ic">${b.member?'🎟️':isRent(b)?'🏠':'🧾'}</div><div class="mid"><div class="t">${esc(b.name)}${b.active?'':'<span class="pill">paused</span>'}</div><div class="s">${ord(b.day)} of the month · ${POTS[b.pot].name}${b.active?(b.skip?' · '+nice(b.skip)+' paid ✓':'')+' · next '+nice(nextDue(b)):''}</div>
     ${b.active?`<div class="bar" style="margin:6px 0 2px"><span style="width:${pc}%;background:${full?'var(--good)':isRent(b)?'var(--twenty)':'var(--ten)'}"></span></div><div class="s">${full?'✅ Covered':`<b>${fmt(sv)}</b> saved · ${pctTxt(pc)}`} · needs ~${fmt0(perWeek(b.amount))}/week</div>`:''}</div>
     <div class="a">${fmt(b.amount)}</div></div>`};
   const paused=S.bills.filter(b=>!b.active);
@@ -435,7 +456,7 @@ function vMore(){
     <button class="btn ghost" data-act="export">Save backup file</button><button class="btn ghost" data-act="import">Restore from backup</button>
     <input type="file" id="imp" accept="application/json,.json" style="display:none"></div>
   <div class="card"><h3>All entries</h3><button class="btn ghost" data-act="tab" data-v="history">View history (${S.entries.length})</button></div>
-  <p class="muted" style="text-align:center;margin:18px 0">Bank of Maxi · v1.10</p>`;
+  <p class="muted" style="text-align:center;margin:18px 0">Bank of Maxi · v1.11</p>`;
 }
 function vHistory(){
   const g={};sorted().forEach(e=>{const k=e.date.slice(0,7);(g[k]=g[k]||[]).push(e)});
@@ -518,6 +539,15 @@ const A={
     q('#x').onclick=()=>bg.remove();if(q('#gc'))q('#gc').onclick=()=>{q('#gd').value='';preview()};
     q('#ok').onclick=()=>{const g=toP(q('#ga').value);if(!(g>0))return;S.goal=g;S.goalWeekly=Math.max(0,toP(q('#gw').value)||0);S.goalDate=q('#gd').value;save();bg.remove();render()};
   },
+  start(){
+    const s=S.start,t=ds();
+    const bg=sheet(`<h3>📍 Starting point</h3><div class="muted">All your money added up: Lloyds, Monzo, cash and savings.</div>
+     <div class="lab">Amount (£)</div><input class="txt" id="sa" inputmode="decimal" value="${((s?s.amount:total())/100).toFixed(2)}">
+     <div class="lab">Counts from</div><input class="txt" type="date" id="sd" value="${s?s.date:t<'2027-01-01'?'2027-01-01':t}">
+     <button class="btn" id="ok">Save</button><button class="btn ghost" id="x">Cancel</button>`);
+    const q=x=>bg.querySelector(x);q('#x').onclick=()=>bg.remove();
+    q('#ok').onclick=()=>{const v=toP(q('#sa').value),d=q('#sd').value;if(!isFinite(v)||!d)return;S.start=Object.assign(s&&s.date===d?s:{},{amount:v,date:d});save();bg.remove();render()};
+  },
   budget(){
     const t=typicalWeek();
     const bg=sheet(`<h3>📅 Weekly budget</h3><div class="muted">Day-to-day spending per week (Fri–Thu), not counting bills.</div>
@@ -555,12 +585,15 @@ const A={
      <div class="lab">Comes out of</div>${potSelect('bp',b.pot)}
      <div class="lab">Type</div><select class="txt" id="bm"><option value="0" ${!b.member?'selected':''}>Bill</option><option value="1" ${b.member?'selected':''}>Subscription / membership</option></select>
      <div class="lab">Status</div><select class="txt" id="bs"><option value="1" ${b.active?'selected':''}>Active — logs automatically</option><option value="0" ${!b.active?'selected':''}>Paused / cancelled</option></select>
+     ${b.id&&b.active?`<button class="btn ghost" id="pd">${b.skip?'Undo “'+nice(b.skip)+' already paid”':'Already paid the '+nice(nextDue(b))+' one'}</button>`:''}
      <button class="btn" id="ok">Save</button>${b.id?'<button class="btn danger" id="del">Delete bill</button>':''}<button class="btn ghost" id="x">Cancel</button>`);
     const q=s=>bg.querySelector(s);
     q('#x').onclick=()=>bg.remove();
+    if(q('#pd'))q('#pd').onclick=()=>{if(b.skip)delete b.skip;else b.skip=nextDue(b);save();bg.remove();render()};
     if(q('#del'))q('#del').onclick=()=>{S.bills=S.bills.filter(x=>x.id!==b.id);save();bg.remove();render()};
     q('#ok').onclick=()=>{
       const nb={id:b.id||uid(),name:q('#bn').value.trim(),amount:toP(q('#ba').value),day:Math.min(31,Math.max(1,parseInt(q('#bd').value)||1)),pot:q('#bp').value,member:q('#bm').value==='1',active:q('#bs').value==='1'};
+      if(b.skip&&nb.day===b.day)nb.skip=b.skip;
       if(!nb.name||!(nb.amount>0)){q('#bn').style.borderColor=q('#ba').style.borderColor='var(--fifty)';return}
       if(b.id)S.bills=S.bills.map(x=>x.id===b.id?nb:x);else S.bills.push(nb);save();bg.remove();render();
     };
